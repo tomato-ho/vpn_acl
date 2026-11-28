@@ -255,20 +255,73 @@ check_prereqs() {
 
     if command -v systemctl >/dev/null 2>&1; then
         local unit
-        for unit in openvpn-server@server nginx vpn-admin vpn-policyd; do
-            if systemctl is-active --quiet "$unit" 2>/dev/null; then
-                warn "检测到宿主旧服务 $unit 仍在运行，将停止并禁用"
-            fi
-        done
+        while IFS= read -r unit; do
+            [[ -n "$unit" ]] || continue
+            warn "检测到宿主旧服务 $unit（运行中或开机自启），将停止并禁用"
+        done < <(legacy_units)
     fi
 
     log "环境检查通过"
 }
 
+# 列出需要让位的宿主服务：所有 openvpn-server@<实例>（实例名不固定），
+# 以及早期裸机部署留下的 vpn-* / nginx unit。
+legacy_units() {
+    command -v systemctl >/dev/null 2>&1 || return 0
+    {
+        # 已加载的实例（运行中或本次开机已加载）
+        systemctl list-units --type=service --all --no-legend \
+            'openvpn-server@*' 2>/dev/null | awk '{print $1}'
+        # 已 enable 但尚未加载的实例：模板实例不会出现在 list-unit-files 里，
+        # 只能从 wants/requires 目录的软链找。
+        find /etc/systemd/system -maxdepth 2 \
+            \( -path '*.wants/*' -o -path '*.requires/*' \) \
+            -name 'openvpn-server@*.service' -printf '%f\n' 2>/dev/null
+        # 早期裸机部署留下的固定 unit
+        local unit
+        for unit in nginx vpn-admin vpn-policyd; do
+            if systemctl is-enabled --quiet "$unit" 2>/dev/null; then
+                echo "$unit"
+            fi
+        done
+    } | sort -u
+}
+
+port_owner_pid() {
+    local port=$1
+    ss -ulpn 2>/dev/null | grep -E "[:.]${port}[[:space:]]" |
+        grep -o 'pid=[0-9]*' | head -1 | cut -d= -f2
+}
+
+pid_in_container() {
+    local pid=$1
+    [[ -n "$pid" ]] || return 1
+    grep -qE 'libpod|docker|containers' "/proc/$pid/cgroup" 2>/dev/null
+}
+
+# 1194 被宿主 OpenVPN 占用时，容器会无限重启并把 status 截断成 0 字节，
+# 导致 policyd 无法 reconcile、会话永久残留。这里直接失败而不是继续。
+ensure_openvpn_port_free() {
+    command -v ss >/dev/null 2>&1 || return 0
+    local pid
+    pid=$(port_owner_pid 1194)
+    [[ -n "$pid" ]] || return 0
+    if pid_in_container "$pid"; then
+        return 0
+    fi
+    local cmd
+    cmd=$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null || true)
+    die "1194/udp 被宿主进程占用：${cmd:-pid $pid}
+本项目的 OpenVPN 必须运行在容器里。请先停止并禁用宿主实例：
+  systemctl list-units --all 'openvpn-server@*'
+  systemctl stop <上面的实例名> && systemctl disable <上面的实例名>"
+}
+
 stop_legacy_services() {
     command -v systemctl >/dev/null 2>&1 || return 0
     local unit
-    for unit in openvpn-server@server nginx vpn-admin vpn-policyd; do
+    while IFS= read -r unit; do
+        [[ -n "$unit" ]] || continue
         if systemctl is-active --quiet "$unit" 2>/dev/null; then
             log "停止宿主服务 $unit"
             systemctl stop "$unit" || true
@@ -277,7 +330,8 @@ stop_legacy_services() {
             log "禁用宿主服务 $unit（改用容器）"
             systemctl disable "$unit" >/dev/null 2>&1 || true
         fi
-    done
+    done < <(legacy_units)
+    ensure_openvpn_port_free
 }
 
 # ---------------------------------------------------------------- 配置与密钥

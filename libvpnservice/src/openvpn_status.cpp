@@ -35,6 +35,7 @@ StatusSnapshot parse_openvpn_status(const std::string& path) {
     std::map<std::string, std::size_t> indexes;
     std::string line;
     bool saw_client_header = false;
+    bool saw_end = false;
 
     while (std::getline(input, line)) {
         if (line.rfind("HEADER,CLIENT_LIST,", 0) == 0) {
@@ -43,7 +44,10 @@ StatusSnapshot parse_openvpn_status(const std::string& path) {
                 indexes[vpn::trim(fields[i])] = i;
             }
             saw_client_header = true;
-            snapshot.valid = true;
+            continue;
+        }
+        if (line == "END" || line.rfind("END,", 0) == 0) {
+            saw_end = true;
             continue;
         }
         if (!saw_client_header || line.rfind("CLIENT_LIST,", 0) != 0) {
@@ -76,6 +80,9 @@ StatusSnapshot parse_openvpn_status(const std::string& path) {
         snapshot.clients[client.virtual_ip] = client;
     }
 
+    // 只有同时看到客户端表头和 END 才算完整快照：
+    // OpenVPN 重写 status 时文件可能被读到一半（或崩溃重启后只剩 0 字节）。
+    snapshot.valid = saw_client_header && saw_end;
     return snapshot;
 }
 

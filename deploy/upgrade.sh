@@ -92,10 +92,11 @@ wait_ready() {
 }
 
 recreate_app_containers() {
-    # 顺序很重要：podman-compose 用 --requires 表达 depends_on，
-    # 被依赖的容器在还有依赖者时无法删除。先删 web/openvpn，再删 admin/policyd。
-    podman rm -f vpn-web vpn-openvpn vpn-admin vpn-policyd vpn-retention \
-        >/dev/null 2>&1 || true
+    # podman-compose 用 --requires 表达 depends_on，删除必须按依赖反序并且
+    # 分多次调用：web 依赖 admin、openvpn 依赖 policyd，一次性删除可能失败。
+    podman rm -f vpn-web >/dev/null 2>&1 || true
+    podman rm -f vpn-openvpn >/dev/null 2>&1 || true
+    podman rm -f vpn-admin vpn-policyd vpn-retention >/dev/null 2>&1 || true
     podman-compose up -d >/dev/null
 
     local ids

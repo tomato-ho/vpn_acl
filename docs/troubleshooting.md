@@ -140,7 +140,52 @@ podman exec vpn-mariadb mariadb -uroot -p"$PW" radius -e "
 - `vpn_session_history`：调小 `--session-days`；
 - 手动清理见 [`operations.md`](operations.md#5-数据留存)。
 
-## 9. 需要更多信息时
+## 9. 在线会话不消失 / OpenVPN 反复重启
+
+典型症状：
+
+- “在线会话”里有个用户已经断线很久，一直不消失；
+- `podman ps` 里 `vpn-openvpn` 状态在 `Up` 和 `Restarting` 之间反复；
+- `podman inspect -f '{{.RestartCount}}' vpn-openvpn` 数字非常大；
+- `podman logs vpn-openvpn` 里有 `Socket bind failed ... 1194: Address already in use`。
+
+原因几乎都是**宿主机的 OpenVPN 与容器抢 1194**：
+
+```bash
+systemctl list-units --all 'openvpn-server@*'
+ss -ulpn | grep 1194
+```
+
+如果 1194 被宿主的 `/usr/local/sbin/openvpn` 或
+`/data/app/openvpn-*/sbin/openvpn` 持有，容器就会不停崩溃；每次崩溃都会把
+`/run/openvpn-server/status.log` 截断成 0 字节，于是：
+
+- `/readyz` 的 `status_file` 为 false（1.0.1 起会检查内容，不再只看 mtime）；
+- policyd 判定 status 无效，**跳过 reconcile**；
+- 断线时没能归档的会话就一直留在 `vpn_sessions`，UI 一直显示。
+
+处理：
+
+```bash
+# 1. 停掉并禁用宿主实例（实例名以上面的输出为准）
+systemctl stop openvpn-server@<实例名>
+systemctl disable openvpn-server@<实例名>
+
+# 2. 让容器重新拿到 1194
+podman restart vpn-openvpn
+
+# 3. 确认 status 合法、巡检通过
+cat /run/openvpn-server/status.log
+sudo ./deploy/verify.sh
+```
+
+status 恢复合法后，policyd 会在下一轮 reconcile 把残留会话归档
+（`terminate_cause=Lost-Carrier`），不需要手工删库。
+
+`deploy/install.sh` 从 1.0.1 起会自动停用所有 `openvpn-server@*` 实例，并在
+1194 仍被宿主进程占用时直接失败。
+
+## 10. 需要更多信息时
 
 ```bash
 sudo ./deploy/verify.sh

@@ -117,6 +117,39 @@ elif [[ -n "$latest_id" ]]; then
     warn "运行中的镜像不是 latest（升级后尚未重建容器？）"
 fi
 
+# ---------------------------------------------------------------- 部署冲突
+section "部署冲突"
+
+if command -v systemctl >/dev/null 2>&1; then
+    active_host_units=$(systemctl list-units --type=service --state=active \
+        --no-legend 'openvpn-server@*' 2>/dev/null | awk '{print $1}' || true)
+    if [[ -n "$active_host_units" ]]; then
+        fail "宿主 OpenVPN 仍在运行：$active_host_units（会抢占 1194）"
+    else
+        pass "宿主没有运行中的 openvpn-server@* 实例"
+    fi
+
+    enabled_host_units=$(systemctl list-unit-files --no-legend 2>/dev/null |
+        awk '$2 == "enabled" && $1 ~ /^openvpn-server@/ {print $1}' || true)
+    if [[ -n "$enabled_host_units" ]]; then
+        fail "宿主 OpenVPN 仍为开机启动：$enabled_host_units（重启后会抢占 1194）"
+    else
+        pass "宿主 openvpn-server@* 未设置为开机启动"
+    fi
+else
+    warn "没有 systemctl，跳过宿主服务检查"
+fi
+
+pid_1194=$(ss -ulpn 2>/dev/null | grep -E '[:.]1194[[:space:]]' |
+    grep -o 'pid=[0-9]*' | head -1 | cut -d= -f2)
+if [[ -z "$pid_1194" ]]; then
+    fail "1194/udp 没有监听（容器 OpenVPN 未启动？）"
+elif grep -qE 'libpod|docker|containers' "/proc/$pid_1194/cgroup" 2>/dev/null; then
+    pass "1194/udp 由容器内 OpenVPN 持有"
+else
+    fail "1194/udp 被宿主进程占用（pid $pid_1194），容器 OpenVPN 无法启动"
+fi
+
 # ---------------------------------------------------------------- 健康
 section "健康检查"
 
@@ -268,10 +301,34 @@ else
     pass "根分区使用 ${disk}%"
 fi
 
-if podman logs --tail 200 vpn-policyd 2>&1 | grep -qE '\bERROR\b'; then
-    warn "vpn-policyd 最近日志包含 ERROR（podman logs vpn-policyd）"
+log_dir=$(env_value VPN_LOG_DIR); log_dir=${log_dir:-/var/log/vpn-policyd}
+policyd_log="$log_dir/vpn-policyd.log"
+
+# 只看最近 N 秒内的日志：历史故障在恢复后不应继续报警。
+log_hit_within() {
+    local pattern=$1 window=$2
+    local line ts epoch now
+    line=$(tail -n 2000 "$policyd_log" 2>/dev/null | grep -E "$pattern" | tail -1)
+    [[ -n "$line" ]] || return 1
+    ts=$(sed -n 's/^\[\([0-9][0-9-]* [0-9][0-9:]*\).*/\1/p' <<< "$line")
+    [[ -n "$ts" ]] || return 0
+    epoch=$(date -d "$ts" +%s 2>/dev/null || echo 0)
+    now=$(date +%s)
+    (( epoch > 0 && now - epoch <= window ))
+}
+
+if [[ ! -r "$policyd_log" ]]; then
+    warn "读不到 policyd 日志文件：$policyd_log"
+elif log_hit_within 'status file is invalid' 300; then
+    fail "policyd 最近 5 分钟出现 'status file is invalid'（status 无效，reconcile 已停摆）"
 else
-    pass "vpn-policyd 最近日志无 ERROR"
+    pass "policyd 最近 5 分钟无 status 无效告警"
+fi
+
+if log_hit_within '\bERROR\b' 300; then
+    warn "policyd 最近 5 分钟包含 ERROR（$policyd_log）"
+else
+    pass "policyd 最近 5 分钟无 ERROR"
 fi
 
 status_file=$(env_value VPN_OPENVPN_RUN_DIR); status_file=${status_file:-/run/openvpn-server}/status.log

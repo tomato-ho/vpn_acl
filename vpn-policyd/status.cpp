@@ -36,6 +36,7 @@ StatusSnapshot parse_openvpn_status(const std::string& path) {
     std::map<std::string, std::size_t> indexes;
     std::string line;
     bool saw_client_header = false;
+    bool saw_end = false;
 
     while (std::getline(input, line)) {
         if (line.rfind("HEADER,CLIENT_LIST,", 0) == 0) {
@@ -44,7 +45,10 @@ StatusSnapshot parse_openvpn_status(const std::string& path) {
                 indexes[trim(fields[i])] = i;
             }
             saw_client_header = true;
-            snapshot.valid = true;
+            continue;
+        }
+        if (line == "END" || line.rfind("END,", 0) == 0) {
+            saw_end = true;
             continue;
         }
         if (!saw_client_header || line.rfind("CLIENT_LIST,", 0) != 0) {
@@ -84,6 +88,9 @@ StatusSnapshot parse_openvpn_status(const std::string& path) {
         snapshot.clients[client.virtual_ip] = client;
     }
 
+    // 必须同时看到客户端表头和 END 才算完整快照：
+    // 否则读到写了一半的 status 时，reconcile 会把在线会话误判为已断开。
+    snapshot.valid = saw_client_header && saw_end;
     return snapshot;
 }
 

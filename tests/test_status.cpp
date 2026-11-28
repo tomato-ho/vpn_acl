@@ -66,11 +66,55 @@ void test_missing_status() {
     check(snapshot.clients.empty(), "missing status has no clients");
 }
 
+// OpenVPN 崩溃重启时 status 会被截断成 0 字节；此时必须判为无效，
+// 否则 /readyz 与 reconcile 都会把它当成“没有客户端在线”。
+void test_empty_status() {
+    char path[] = "/tmp/vpn-status-empty-XXXXXX";
+    const int fd = ::mkstemp(path);
+    check(fd >= 0, "mkstemp empty");
+    if (fd < 0) {
+        return;
+    }
+    ::close(fd);
+
+    const auto snapshot = vpn::parse_openvpn_status(path);
+    ::unlink(path);
+
+    check(!snapshot.valid, "empty status is invalid");
+    check(snapshot.clients.empty(), "empty status has no clients");
+}
+
+// 只写了一半的 status（有表头、没有 END）同样不可信。
+void test_truncated_status() {
+    char path[] = "/tmp/vpn-status-partial-XXXXXX";
+    const int fd = ::mkstemp(path);
+    check(fd >= 0, "mkstemp partial");
+    if (fd < 0) {
+        return;
+    }
+    ::close(fd);
+
+    {
+        std::string partial = kStatus;
+        const auto end = partial.rfind("END");
+        partial = partial.substr(0, end);
+        std::ofstream output(path, std::ios::trunc);
+        output << partial;
+    }
+
+    const auto snapshot = vpn::parse_openvpn_status(path);
+    ::unlink(path);
+
+    check(!snapshot.valid, "truncated status is invalid");
+}
+
 } // namespace
 
 int main() {
     test_real_status();
     test_missing_status();
+    test_empty_status();
+    test_truncated_status();
 
     if (failures != 0) {
         std::cerr << failures << " test(s) failed\n";

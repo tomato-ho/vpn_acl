@@ -89,9 +89,9 @@ sudo ./deploy/verify.sh            # 30+ 项检查，退出码 0 表示通过
 sudo ./deploy/verify.sh --quiet    # 只看警告/失败
 ```
 
-覆盖：配置与密码分离、六个容器、镜像一致性、`/readyz`、迁移、nft 表与审计集合、
-审计相关表、Web 证书与安全头、`/metrics`、未登录 401、时区、磁盘、policyd 日志、
-OpenVPN status 新鲜度。
+覆盖：配置与密码分离、六个容器、镜像一致性、**宿主 OpenVPN 冲突与 1194 归属**、
+`/readyz`、迁移、nft 表与审计集合、审计相关表、Web 证书与安全头、`/metrics`、
+未登录 401、时区、磁盘、policyd 日志（最近 5 分钟）、OpenVPN status 新鲜度。
 
 可选真实登录：
 

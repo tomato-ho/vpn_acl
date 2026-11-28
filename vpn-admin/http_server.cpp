@@ -2008,16 +2008,20 @@ void HttpServer::setup_routes() {
                                   httplib::Response& res) {
         handle(res, [&]() {
             const bool database_up = db_alive(pool_);
-            // OpenVPN 每 5 秒刷新 status；只检查可读会把“卡死但文件还在”
-            // 误判为健康，必须同时检查 mtime。
-            bool status_ok = false;
+            // OpenVPN 每 5 秒刷新 status。只检查 mtime 会把“崩溃重启时刚被
+            // 截断的 0 字节文件”误判为健康，必须同时要求内容可解析
+            // （带 HEADER 与 END）且文件新鲜。
+            const auto status =
+                service::parse_openvpn_status(config_.status_file);
+            bool status_fresh = false;
             struct stat status_info {};
             if (::stat(config_.status_file.c_str(), &status_info) == 0) {
                 const std::time_t now = std::time(nullptr);
                 const std::time_t age =
                     now > status_info.st_mtime ? now - status_info.st_mtime : 0;
-                status_ok = age <= 30;
+                status_fresh = age <= 30;
             }
+            const bool status_ok = status.valid && status_fresh;
             std::string policyd_response;
             std::string policyd_error;
             const bool policyd_up = ipc_request(

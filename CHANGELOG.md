@@ -2,6 +2,25 @@
 
 本项目遵循 [Semantic Versioning](https://semver.org/)。
 
+## [1.0.1] - 2026-11-28
+
+修复“OpenVPN 状态无效时仍报健康、在线会话永久残留”。
+
+### Fixed
+
+- `/readyz` 的 `status_file` 不再只看 mtime：必须能解析出完整快照（含
+  `HEADER,CLIENT_LIST` 与 `END`）。此前 OpenVPN 崩溃重启时 status 被截断成
+  0 字节，mtime 却很新，健康检查误报 `true`。
+- 两个 status 解析器（`vpn-policyd` 与 `vpn-admin`）都要求 `END` 才算有效，
+  读到写了一半的文件时不会把在线会话误判为已断开。
+- `deploy/install.sh` 的旧服务清理不再写死 `openvpn-server@server`，而是枚举
+  所有 `openvpn-server@*` 实例；并在启动前检查 1194/udp 是否被宿主进程占用，
+  冲突时直接失败并提示，而不是让容器无限重启。
+- `deploy/verify.sh` 新增「部署冲突」检查：运行中/开机自启的宿主
+  `openvpn-server@*`、1194 是否由容器持有；policyd 最近 5 分钟出现
+  `status file is invalid` 或 ERROR 时报警（历史故障在恢复后自动消失）。
+- 新增单元测试：空 status、缺少 `END` 的截断 status 均判为无效。
+
 ## [1.0.0] - 2026-11-18
 
 首个可交付版本：功能收敛，补齐版本、升级、备份演练、验收与运维文档。

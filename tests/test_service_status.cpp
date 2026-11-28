@@ -67,11 +67,53 @@ void test_missing_status() {
     check(snapshot.clients.empty(), "missing status has no clients");
 }
 
+// 0 字节（崩溃重启后）与只写一半的 status 都必须判为无效。
+void test_empty_status() {
+    char path[] = "/tmp/vpn-service-status-empty-XXXXXX";
+    const int fd = ::mkstemp(path);
+    check(fd >= 0, "mkstemp empty");
+    if (fd < 0) {
+        return;
+    }
+    ::close(fd);
+
+    const auto snapshot = vpn::service::parse_openvpn_status(path);
+    ::unlink(path);
+
+    check(!snapshot.valid, "empty status is invalid");
+    check(snapshot.clients.empty(), "empty status has no clients");
+}
+
+void test_truncated_status() {
+    char path[] = "/tmp/vpn-service-status-partial-XXXXXX";
+    const int fd = ::mkstemp(path);
+    check(fd >= 0, "mkstemp partial");
+    if (fd < 0) {
+        return;
+    }
+    ::close(fd);
+
+    {
+        std::string partial = kStatus;
+        const auto end = partial.rfind("END");
+        partial = partial.substr(0, end);
+        std::ofstream output(path, std::ios::trunc);
+        output << partial;
+    }
+
+    const auto snapshot = vpn::service::parse_openvpn_status(path);
+    ::unlink(path);
+
+    check(!snapshot.valid, "truncated status is invalid");
+}
+
 } // namespace
 
 int main() {
     test_real_status();
     test_missing_status();
+    test_empty_status();
+    test_truncated_status();
 
     if (failures != 0) {
         std::cerr << failures << " test(s) failed\n";

@@ -64,7 +64,13 @@ output; the default path has no FreeRADIUS/PAM dependency.
   sends REFRESH after mutations, but that does not replace the version bump.
 - `vpn-policyd` requires a fresh OpenVPN status file (`status_file`, grace period
   `reconcile_grace`); a stale or invalid snapshot causes refresh/reconcile to be skipped.
-  The default path is `/run/openvpn-server/status.log`.
+  The default path is `/run/openvpn-server/status.log`. "Valid" means the file has both
+  `HEADER,CLIENT_LIST` and `END`; a 0-byte file (OpenVPN crash-loop) is invalid, and
+  `/readyz` reports `status_file:false` for it even though its mtime is fresh.
+- Only one OpenVPN may own 1194/udp. A host `openvpn-server@<instance>` unit makes the
+  container bind-fail and truncate the status file, which silently disables reconcile
+  and leaves stale `vpn_sessions` rows. `install.sh` disables every `openvpn-server@*`
+  unit and aborts if 1194 is still held outside a container; `verify.sh` checks both.
 - nftables is managed by shelling out to `nft_bin`, not by linking libnftables.
 - IPC is a Unix stream: command line, then `key=value` lines, then `END`. The peer UID
   must equal the configured `allowed_uid`. Default socket:
