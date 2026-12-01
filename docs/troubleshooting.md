@@ -63,6 +63,7 @@ podman exec vpn-mariadb mariadb -uroot -p"$PW" radius \
 | 只有 allow 没有 deny | deny 集合 10 分钟过期，采样间隔内无新包就会消失 |
 | 记录里 `up=0` | 下行是 established 流量，服务器主动发起的连接只有下行 |
 | 某目标一直不出现 | 审计集合已满（65536），看 policyd 日志的容量告警 |
+| 某会话的新目标不再出现 | 达到 `max_targets_per_session`（默认 2000），日志有 `reached max_targets_per_session` |
 | 断线后记录缺失 | 断开时先做最终采样；若归档失败，计数会保留重试 |
 
 检查：
@@ -99,6 +100,9 @@ curl -s --noproxy '*' http://127.0.0.1:8080/readyz
   ```bash
   podman kill --signal HUP vpn-openvpn   # 或通过管理 socket client-kill
   ```
+- **改了 `policyd.conf` 但不生效**：配置是文件级 bind mount，`sed -i` 或编辑器“保存”
+  会替换 inode，容器里仍指向旧文件。用 `cat new.conf > /etc/vpn-policy/policyd.conf`
+  覆盖（保留 inode），或执行 `podman-compose up -d --force-recreate policyd`。
 
 ## 6. Web 打不开 / 证书报错
 

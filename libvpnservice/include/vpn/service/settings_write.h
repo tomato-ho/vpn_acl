@@ -16,6 +16,8 @@ struct UpdateSettingsInput {
     std::optional<std::string> tunnel_network;
     std::optional<std::string> max_rules_per_user;
     std::optional<std::string> max_services_per_user;
+    std::optional<std::string> password_min_length;
+    std::optional<std::string> password_require_complexity;
 };
 
 SettingsMap load_settings(Db& db);

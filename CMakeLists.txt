@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.16)
 
-project(vpn_acl VERSION 1.0.1 LANGUAGES CXX)
+project(vpn_acl VERSION 1.0.2 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -81,6 +81,7 @@ if(VPN_WITH_DB)
         libvpnservice/src/limits.cpp
         libvpnservice/src/metrics_read.cpp
         libvpnservice/src/openvpn_status.cpp
+        libvpnservice/src/password_policy.cpp
         libvpnservice/src/service_write.cpp
         libvpnservice/src/session_history.cpp
         libvpnservice/src/settings_write.cpp

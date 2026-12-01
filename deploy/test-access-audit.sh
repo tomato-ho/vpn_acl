@@ -67,6 +67,7 @@ CLIENT_PID=""
 CURL_PID=""
 FIREWALLD_ACTIVE=0
 TUN0_WAS_TRUSTED=0
+CAP_BAK=""
 
 sql() { podman exec -i vpn-mariadb mariadb -uroot -p"$ROOT_PW" "$DB" "$@"; }
 sqlq() { podman exec vpn-mariadb mariadb -uroot -p"$ROOT_PW" "$DB" -N -e "$1"; }
@@ -104,6 +105,12 @@ cleanup() {
     ip link del "$TARGET_VETH" 2>/dev/null || true
     rm -f "$CRED_FILE" "$CLIENT_LOG"
 
+    if [[ -n "$CAP_BAK" ]]; then
+        cat "$CAP_BAK" > /etc/vpn-policy/policyd.conf 2>/dev/null || true
+        rm -f "$CAP_BAK"
+        podman restart vpn-policyd >/dev/null 2>&1 || true
+    fi
+
     sql -e "DELETE FROM vpn_flow_state WHERE session_id IN
                  (SELECT session_id FROM vpn_sessions WHERE username='$USER_NAME');
             DELETE FROM vpn_access_log WHERE username='$USER_NAME';
@@ -135,7 +142,7 @@ fi
 $POLICYCTL --config "$CONFIG" user-add "$USER_NAME" --group "$GROUP_NAME" \
     --fixed-ip "$VIRTUAL_IP" >/dev/null
 $POLICYCTL --config "$CONFIG" password-reset "$USER_NAME" \
-    --password 'FlowTest123!' >/dev/null
+    --password 'Test-Pass-2026!' >/dev/null
 
 log "建立客户端 / 目标网络命名空间"
 ip netns del "$CLIENT_NS" 2>/dev/null || true
@@ -177,7 +184,7 @@ if command -v firewall-cmd >/dev/null 2>&1 &&
         >/dev/null 2>&1 || true
 fi
 
-printf '%s\n%s\n' "$USER_NAME" 'FlowTest123!' > "$CRED_FILE"
+printf '%s\n%s\n' "$USER_NAME" 'Test-Pass-2026!' > "$CRED_FILE"
 chmod 600 "$CRED_FILE"
 
 log "启动真实 OpenVPN 客户端（netns 内）"
@@ -345,8 +352,61 @@ sql -e "DELETE FROM vpn_user_rules
          WHERE id=1;" >/dev/null
 sleep 8
 
+# ---------------------------------------------------------------- G. 单会话目标上限
+log "F. 单会话审计目标上限（max_targets_per_session）"
+POLICYD_CONF=/etc/vpn-policy/policyd.conf
+if [[ ! -f "$POLICYD_CONF" ]]; then
+    fail "找不到 $POLICYD_CONF"
+fi
+CAP_BAK=$(mktemp)
+cp -a "$POLICYD_CONF" "$CAP_BAK"
+# 用截断写入而不是 sed -i / mv：配置是文件级 bind mount，
+# 换 inode 后容器里仍然指向旧文件。
+CAP_TMP=$(mktemp)
+cp -a "$POLICYD_CONF" "$CAP_TMP"
+if grep -q '^max_targets_per_session=' "$CAP_TMP"; then
+    sed -i 's/^max_targets_per_session=.*/max_targets_per_session=1/' \
+        "$CAP_TMP"
+else
+    echo 'max_targets_per_session=1' >> "$CAP_TMP"
+fi
+cat "$CAP_TMP" > "$POLICYD_CONF"
+rm -f "$CAP_TMP"
+podman restart vpn-policyd >/dev/null
+for _ in $(seq 1 30); do
+    curl --noproxy '*' -fsS --max-time 2 \
+        http://127.0.0.1:8080/readyz >/dev/null 2>&1 && break
+    sleep 1
+done
+TRACKED=$(sqlq "SELECT COUNT(*) FROM vpn_flow_state WHERE session_id='$SESSION_ID'")
+# 复用已路由的 10.97.0.0/24（B 用例的拒绝网段），只换目标 IP。
+for ip in 10.97.0.2 10.97.0.3 10.97.0.4; do
+    ip netns exec "$CLIENT_NS" ping -c 1 -W 1 -i 0.2 "$ip" >/dev/null 2>&1 || true
+done
+nft list set inet vpn_acl flows_deny 2>/dev/null | grep -q '10.97.0.2' ||
+    fail "G: 新的 deny 目标没有进入 flows_deny"
+sleep 35
+DROPPED=$(sqlq "SELECT COUNT(*) FROM vpn_access_log
+                WHERE session_id='$SESSION_ID'
+                  AND dest_ip IN ('10.97.0.2','10.97.0.3','10.97.0.4')")
+[[ "$DROPPED" == "0" ]] ||
+    fail "超过上限的新目标仍被写入审计表（$DROPPED 行）"
+grep -q 'max_targets_per_session' /var/log/vpn-policyd/vpn-policyd.log ||
+    fail "缺少 max_targets_per_session 告警"
+ok "F: 上限生效（已跟踪 $TRACKED 个目标，新目标被丢弃）"
+
+cat "$CAP_BAK" > "$POLICYD_CONF"
+rm -f "$CAP_BAK"
+CAP_BAK=""
+podman restart vpn-policyd >/dev/null
+for _ in $(seq 1 30); do
+    curl --noproxy '*' -fsS --max-time 2 \
+        http://127.0.0.1:8080/readyz >/dev/null 2>&1 && break
+    sleep 1
+done
+
 # ---------------------------------------------------------------- F. 断开
-log "F. 断开客户端，应做最终采样并清理集合"
+log "G. 断开客户端，应做最终采样并清理集合"
 ip netns exec "$CLIENT_NS" ping -c 3 -i 0.2 "$ALLOW_TARGET" >/dev/null || true
 kill "$CLIENT_PID" 2>/dev/null || true
 wait "$CLIENT_PID" 2>/dev/null || true
@@ -370,6 +430,6 @@ if nft_set_contains flows || nft_set_contains flows_rev || nft_set_contains flow
 fi
 [[ "$(sqlq "SELECT COUNT(*) FROM vpn_access_log WHERE session_id='$SESSION_ID'")" -ge 3 ]] ||
     fail "审计记录不应随会话删除"
-ok "F: 最终采样保留（up=$FINAL），集合与基线已清理"
+ok "G: 最终采样保留（up=$FINAL），集合与基线已清理"
 
 log "全部访问审计用例通过"

@@ -28,6 +28,9 @@ public:
     std::optional<Session> find(const std::string& token);
     void erase(const std::string& token);
     void erase_user(const std::string& username);
+    // 改密码后清掉该账号的其他会话，保留当前 token。
+    void erase_user_except(const std::string& username,
+                           const std::string& keep_token);
 
 private:
     void cleanup_locked(std::time_t now);

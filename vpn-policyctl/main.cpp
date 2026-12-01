@@ -8,6 +8,7 @@
 #include "vpn/policy_store.h"
 #include "vpn/retention.h"
 #include "vpn/service/limits.h"
+#include "vpn/service/password_policy.h"
 #include "vpn/util.h"
 #include "vpn/validation.h"
 #include "vpn/version.h"
@@ -168,9 +169,14 @@ std::string obtain_password(const Flags& flags) {
     return first;
 }
 
-void validate_password_value(const std::string& password) {
-    if (password.size() < 8 || password.size() > 256) {
-        throw std::runtime_error("password must be 8-256 bytes");
+void validate_password_value(Db& db,
+                            const std::string& username,
+                            const std::string& password) {
+    const auto policy = service::load_password_policy(db);
+    const std::string error =
+        service::check_password_policy(password, username, policy);
+    if (!error.empty()) {
+        throw std::runtime_error(error);
     }
 }
 
@@ -200,7 +206,7 @@ void cmd_admin_create(Db& db, const Flags& flags) {
         throw std::runtime_error("invalid username");
     }
     const std::string password = obtain_password(flags);
-    validate_password_value(password);
+    validate_password_value(db, username, password);
     const std::string hash = pbkdf2_sha256_admin(password);
 
     Transaction tx(db);
@@ -226,7 +232,7 @@ void cmd_admin_password_reset(Db& db, const Flags& flags) {
     }
 
     const std::string password = obtain_password(flags);
-    validate_password_value(password);
+    validate_password_value(db, username, password);
     const std::string hash = pbkdf2_sha256_admin(password);
 
     Transaction tx(db);
@@ -755,7 +761,7 @@ void cmd_password_reset(Db& db, const Flags& flags) {
         throw std::runtime_error("user not found: " + username);
     }
     const std::string password = obtain_password(flags);
-    validate_password_value(password);
+    validate_password_value(db, username, password);
     const std::string hash = pbkdf2_sha256_user(password);
 
     Transaction tx(db);

@@ -24,6 +24,8 @@ constexpr const char* kAllowedServiceIps = "allowed_service_ips";
 constexpr const char* kTunnelNetwork = "tunnel_network";
 constexpr const char* kMaxRules = "max_rules_per_user";
 constexpr const char* kMaxServices = "max_services_per_user";
+constexpr const char* kPasswordMinLength = "password_min_length";
+constexpr const char* kPasswordComplexity = "password_require_complexity";
 
 [[noreturn]] void fail(ErrorCode code, const std::string& message) {
     throw ServiceError(code, message);
@@ -96,6 +98,32 @@ std::string join_ips(const std::vector<std::uint32_t>& ips) {
         output += format_ipv4(ip);
     }
     return output;
+}
+
+std::string normalize_password_length(const std::string& value) {
+    std::uint32_t parsed = 0;
+    try {
+        parsed = parse_u32_or_throw(value, "password_min_length");
+    } catch (const std::exception& error) {
+        fail(ErrorCode::validation, error.what());
+    }
+    if (parsed < 8 || parsed > 128) {
+        fail(ErrorCode::validation,
+             "password_min_length must be 8-128");
+    }
+    return std::to_string(parsed);
+}
+
+std::string normalize_flag(const std::string& value,
+                           const std::string& label) {
+    const std::string lowered = to_lower(trim(value));
+    if (lowered == "1" || lowered == "true" || lowered == "on") {
+        return "1";
+    }
+    if (lowered == "0" || lowered == "false" || lowered == "off") {
+        return "0";
+    }
+    fail(ErrorCode::validation, label + " must be 0 or 1");
 }
 
 std::string normalize_positive(const std::string& value,
@@ -294,7 +322,8 @@ SettingsMap update_settings(Db& db,
                             const std::string& operator_name) {
     if (!input.allowed_target_networks && !input.allowed_service_ips &&
         !input.tunnel_network && !input.max_rules_per_user &&
-        !input.max_services_per_user) {
+        !input.max_services_per_user && !input.password_min_length &&
+        !input.password_require_complexity) {
         fail(ErrorCode::validation, "no fields to update");
     }
 
@@ -329,6 +358,15 @@ SettingsMap update_settings(Db& db,
         next[kMaxServices] =
             normalize_positive(*input.max_services_per_user,
                                "max_services_per_user");
+    }
+    if (input.password_min_length) {
+        next[kPasswordMinLength] =
+            normalize_password_length(*input.password_min_length);
+    }
+    if (input.password_require_complexity) {
+        next[kPasswordComplexity] =
+            normalize_flag(*input.password_require_complexity,
+                           "password_require_complexity");
     }
 
     ValidationConfig validation;

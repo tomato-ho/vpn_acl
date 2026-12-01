@@ -2,6 +2,32 @@
 
 本项目遵循 [Semantic Versioning](https://semver.org/)。
 
+## [1.0.2] - 2026-12-01
+
+规模与安全细节：审计数据治理、查询索引、管理员会话与密码策略。
+
+### Fixed
+
+- 管理员被禁用/删除后，已签发的会话立即失效：`require_session` 每次请求校验
+  `vpn_admins.enabled`，不再等到 `session_ttl` 过期。
+- 按目标网段反查（`dest_cidr`）改为使用持久化生成列
+  `vpn_access_log.dest_ip_num` + 索引 `idx_vpn_access_log_dest_num`；此前
+  `INET_ATON(dest_ip) BETWEEN` 无法命中索引，数据量大时全表扫描。
+- 密码策略统一：默认最小 12 字节，拒绝与用户名相同/包含用户名、单一字符重复、
+  常见弱口令；可在「设置」开启四类字符至少三类。API、CLI、管理员改密共用同一实现。
+
+### Added
+
+- `max_targets_per_session`（`policyd.conf`，默认 2000，0 = 不限制）：单会话超过
+  上限后只更新已有目标，不再为新目标建行，并打一条 warning，防止扫描把
+  `vpn_access_log` 撑爆。
+- `deploy/bench-scale.sh`：生成合成审计数据，测网段反查、统计聚合、导出与分批
+  删除的服务端耗时，并校验网段查询命中新索引。
+- `sql/014_access_log_ip_num.sql`、`sql/015_password_policy.sql`。
+- `deploy/test-access-audit.sh` 新增 F：把上限改成 1，断言新目标不再入库且日志
+  出现告警，测试结束恢复配置。
+- 文档补充容量基线（约 380 字节/行）与密码策略说明。
+
 ## [1.0.1] - 2026-11-28
 
 修复“OpenVPN 状态无效时仍报健康、在线会话永久残留”。

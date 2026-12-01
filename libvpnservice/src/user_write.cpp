@@ -6,6 +6,7 @@
 #include "vpn/policy_store.h"
 #include "vpn/service/errors.h"
 #include "vpn/service/limits.h"
+#include "vpn/service/password_policy.h"
 #include "vpn/service/transaction.h"
 #include "vpn/util.h"
 #include "vpn/validation.h"
@@ -68,9 +69,14 @@ void validate_display_name(const std::string& value) {
     }
 }
 
-void validate_password(const std::string& value) {
-    if (value.size() < 8 || value.size() > 256) {
-        fail(ErrorCode::validation, "password must be 8-256 bytes");
+void validate_password(Db& db,
+                       const std::string& username,
+                       const std::string& value) {
+    const auto policy = load_password_policy(db);
+    const std::string error =
+        check_password_policy(value, username, policy);
+    if (!error.empty()) {
+        fail(ErrorCode::validation, error);
     }
 }
 
@@ -188,7 +194,7 @@ UserSummary create_user(Db& db,
         fail(ErrorCode::validation, "invalid username");
     }
     validate_display_name(input.display_name);
-    validate_password(input.password);
+    validate_password(db, input.username, input.password);
 
     const auto validation = load_validation_config(db);
     const GroupRow group = require_group(db, input.group);
@@ -305,7 +311,7 @@ void reset_user_password(Db& db,
     if (!user_exists(db, username)) {
         fail(ErrorCode::not_found, "user not found: " + username);
     }
-    validate_password(input.password);
+    validate_password(db, username, input.password);
     const std::string hash = pbkdf2_sha256_user(input.password);
 
     try {

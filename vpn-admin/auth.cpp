@@ -80,6 +80,18 @@ void SessionStore::erase_user(const std::string& username) {
     }
 }
 
+void SessionStore::erase_user_except(const std::string& username,
+                                     const std::string& keep_token) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (auto it = sessions_.begin(); it != sessions_.end();) {
+        if (it->second.username == username && it->first != keep_token) {
+            it = sessions_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
 void SessionStore::cleanup_locked(std::time_t now) {
     for (auto it = sessions_.begin(); it != sessions_.end();) {
         if (it->second.expires_at <= now) {

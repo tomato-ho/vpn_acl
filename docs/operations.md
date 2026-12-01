@@ -125,6 +125,36 @@ VPN_ADMIN_USER=admin VPN_ADMIN_PASSWORD='...' sudo -E ./deploy/verify.sh
 
 单会话活跃目标 ≥ 10000 只是告警线，不阻断、不限行。
 
+### 单会话目标上限（1.0.2）
+
+扫描型会话会把 `vpn_access_log` 撑爆，因此 policyd 增加了
+`max_targets_per_session`（默认 2000，0 = 不限制）：
+
+- 超过上限后，**只更新已有目标**，不再为新目标建行；
+- 每个会话只打一条 warning，日志里可见 `reached max_targets_per_session=`；
+- 已有的字节统计不受影响，历史记录也不会被删除。
+
+调大/调小：改 `policyd.conf` 的 `max_targets_per_session` 后重启 policyd。
+
+### 容量基线
+
+在 200 会话 × 200 目标（40,000 行、15.1 MB）下测得：
+
+| 操作 | 服务端耗时 |
+|---|---|
+| 目标网段反查（7 天） | ~1 ms |
+| 单目标 + 时间范围 | < 1 ms |
+| 用户 + 时间范围 | ~31 ms |
+| 统计聚合（7 天） | ~76 ms |
+| 导出 1 万行 | ~40 ms |
+| 分批删除 5,000 行 | ~222 ms |
+
+结论：`vpn_access_log` 约 **380 字节/行**，100 万行约 380 MB。
+按「每用户每天 50 个目标」估算，200 用户 × 180 天保留 ≈ 180 万行 ≈ 700 MB，
+在单机 MariaDB 上属于可接受范围；再大时优先缩短保留天数。
+
+复测：`sudo ./deploy/bench-scale.sh --sessions 200 --targets 200`。
+
 ## 9. 开机自启
 
 `install.sh` 会启用 `podman-restart.service`。若系统没有该 unit，重启后需要：
@@ -140,6 +170,9 @@ podman-compose up -d
 - OpenVPN management socket 由 policyd 收紧为 `0660`；
 - nginx 为 SPA 设置 CSP / HSTS / nosniff / X-Frame-Options；
 - 管理员 API 使用会话 Cookie + `X-CSRF-Token`；
+- 管理员被禁用或删除后，已签发的会话立即失效（每次请求校验 `vpn_admins.enabled`）；
+- 密码策略：默认最小 12 字节，不能等于/包含用户名、不能是单一字符重复、不能是常见弱口令；
+  可在「设置」里开启复杂度要求（四类字符至少三类）；
 - VPN 认证失败按 `username + IP` 限流（5 次/5 分钟，单 IP 20 次/5 分钟）。
 
 未实现（已知边界）：MFA、SSO/LDAP、RBAC、HA、审计 WORM。详见

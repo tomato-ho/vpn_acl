@@ -131,7 +131,7 @@ std::string where_clause(Db& db, const AccessLogQuery& query) {
         if (!cidr) {
             fail("dest_cidr must be a valid CIDR");
         }
-        parts.push_back("INET_ATON(dest_ip) BETWEEN " +
+        parts.push_back("dest_ip_num BETWEEN " +
                         std::to_string(cidr->start) + " AND " +
                         std::to_string(cidr->end));
     }

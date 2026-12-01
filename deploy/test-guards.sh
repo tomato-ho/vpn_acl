@@ -86,7 +86,7 @@ if $POLICYCTL --config "$CONFIG" admin-create guard-admin \
     fail "A: 过短的管理员密码应被拒绝"
 fi
 $POLICYCTL --config "$CONFIG" password-reset "$USER" \
-    --password 'GuardTest123!' >/dev/null
+    --password 'Test-Pass-2026!' >/dev/null
 if $POLICYCTL --config "$CONFIG" group-add "$BAD_GROUP" \
     --ip-start 10.9.100.1 --ip-end 10.9.100.10 >/dev/null 2>&1; then
     fail "A: 包含网关的组范围应被拒绝"
@@ -133,7 +133,7 @@ for _ in $(seq 1 5); do
         fail "D: 错误密码不应通过"
     fi
 done
-printf '%s\n%s\n' "$USER" 'GuardTest123!' > "$AUTH_CRED"
+printf '%s\n%s\n' "$USER" 'Test-Pass-2026!' > "$AUTH_CRED"
 if env VPN_AUTH_CONFIG="$CONFIG" trusted_ip=203.0.113.10 \
     "$AUTH_CHECK" "$AUTH_CRED" >/dev/null 2>&1; then
     fail "D: 同一 IP 连续失败后仍应被限流"

@@ -18,6 +18,8 @@ output; the default path has no FreeRADIUS/PAM dependency.
   --check|--rollback`, and `deploy/check-version.sh` (CMake / package.json / README /
   CHANGELOG must agree; CI enforces this). `deploy/upgrade.sh` runs `ctest` before
   rebuilding images.
+- `deploy/bench-scale.sh` seeds synthetic `vpn_access_log` rows (session_id prefix
+  `bench`) and reports server-side timings; it cleans up unless `--keep`.
 - Version comes from `project(VERSION ...)` → generated `vpn/version.h`; binaries
   accept `--version` and `/readyz` reports `version`.
 - Prerequisites: C++17 compiler, OpenSSL, MariaDB Connector/C (`pkg-config mariadb`
@@ -78,7 +80,10 @@ output; the default path has no FreeRADIUS/PAM dependency.
 - Passwords: admin accounts (`vpn_admins`) and VPN users (`vpn_users.password_hash`)
   both use `pbkdf2-sha256$<iterations>$<salt>$<hash>`. VPN users are verified by
   `verify_user_password()`, which also accepts the legacy
-  `{PBKDF2-SHA256}...` radcheck form.
+  `{PBKDF2-SHA256}...` radcheck form. New passwords go through
+  `service::check_password_policy` (default 12 bytes; rejects username-containing,
+  single-character and common passwords; optional 3-of-4 class rule). Policy lives in
+  `vpn_settings` (`password_min_length`, `password_require_complexity`).
 - Sessions: `vpn_sessions` holds online sessions only. On disconnect,
   `vpn-policyd` archives into `vpn_session_history` (keyed by `acct_session_id`,
   idempotent) before deleting the online row. The connect hook writes
@@ -106,6 +111,10 @@ output; the default path has no FreeRADIUS/PAM dependency.
   `flow_sample_interval` seconds into `vpn_access_log` (one row per
   session × dest × allow/deny) inside one DB transaction and stores the raw counters
   in `vpn_flow_state` so a restart continues from the previous baseline.
+  `max_targets_per_session` (default 2000) caps new targets per session; existing
+  targets keep updating and a single warning is logged per session.
+  `vpn_access_log.dest_ip_num` is a stored generated column (`INET_ATON(dest_ip)`)
+  with `idx_vpn_access_log_dest_num (dest_ip_num, last_seen)`; CIDR lookups use it.
   Cleanup order is: final sample → remove nft rules → archive session → flush set
   elements/state; archive failure keeps counters for retry.
   `vpn-policyd` rebuilds the whole `vpn_acl` table in one atomic script when the sets

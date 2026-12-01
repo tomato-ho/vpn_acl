@@ -11,6 +11,8 @@ const form = reactive<SettingsValues>({
   tunnel_network: '',
   max_rules_per_user: '128',
   max_services_per_user: '16',
+  password_min_length: '12',
+  password_require_complexity: '0',
 })
 const loading = ref(false)
 const saving = ref(false)
@@ -25,6 +27,9 @@ async function load() {
     form.tunnel_network = response.data.tunnel_network ?? ''
     form.max_rules_per_user = response.data.max_rules_per_user ?? '128'
     form.max_services_per_user = response.data.max_services_per_user ?? '16'
+    form.password_min_length = response.data.password_min_length ?? '12'
+    form.password_require_complexity =
+      response.data.password_require_complexity ?? '0'
   } catch (error) {
     ElMessage.error(apiErrorMessage(error))
   } finally {
@@ -41,6 +46,8 @@ async function save() {
       tunnel_network: form.tunnel_network,
       max_rules_per_user: form.max_rules_per_user,
       max_services_per_user: form.max_services_per_user,
+      password_min_length: form.password_min_length,
+      password_require_complexity: form.password_require_complexity,
     })
     ElMessage.success('设置已保存')
     await load()
@@ -96,6 +103,21 @@ onMounted(load)
         </el-form-item>
         <el-form-item label="每用户最大服务数">
           <el-input v-model="form.max_services_per_user" />
+        </el-form-item>
+        <el-form-item label="密码最小长度">
+          <el-input v-model="form.password_min_length" placeholder="8-128，默认 12" />
+        </el-form-item>
+        <el-form-item label="要求密码复杂度">
+          <el-switch
+            :model-value="form.password_require_complexity === '1'"
+            @update:model-value="
+              (value: string | number | boolean) =>
+                (form.password_require_complexity = value ? '1' : '0')
+            "
+          />
+          <span class="muted" style="margin-left: 8px">
+            至少包含小写/大写/数字/符号中的三类
+          </span>
         </el-form-item>
       </el-form>
     </el-card>

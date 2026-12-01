@@ -53,6 +53,8 @@ export interface SettingsValues {
   tunnel_network: string
   max_rules_per_user: string
   max_services_per_user: string
+  password_min_length: string
+  password_require_complexity: string
 }
 
 export interface HistorySession {

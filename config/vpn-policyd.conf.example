@@ -21,6 +21,9 @@ accounting_enabled=0
 interim_interval=300
 # 访问审计采样间隔（秒）。必须明显小于 nft 集合的 10m 过期时间。
 flow_sample_interval=30
+# 单会话最多保留多少个审计目标（0 = 不限制）。
+# 达到上限后只更新已有目标，不再为新目标建行，并打一条 warning。
+max_targets_per_session=2000
 reconcile_interval=30
 reconcile_grace=120
 recover_grace=15

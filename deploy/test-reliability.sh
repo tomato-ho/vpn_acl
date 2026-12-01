@@ -112,7 +112,7 @@ create_user() {
     $POLICYCTL --config "$CONFIG" user-add "$user" --group staff \
         --fixed-ip "$ip" >/dev/null
     $POLICYCTL --config "$CONFIG" password-reset "$user" \
-        --password 'RelTest123!' >/dev/null
+        --password 'Test-Pass-2026!' >/dev/null
     cleanup_users+=("$user")
 }
 
@@ -278,7 +278,7 @@ log "D. 删除在线会话行，reconcile 应补建（真实客户端）"
 D_USER="t-rel-d"
 D_IP=10.9.100.86
 create_user "$D_USER" "$D_IP"
-printf '%s\n%s\n' "$D_USER" 'RelTest123!' > /tmp/vpn-rel-d.cred
+printf '%s\n%s\n' "$D_USER" 'Test-Pass-2026!' > /tmp/vpn-rel-d.cred
 chmod 600 /tmp/vpn-rel-d.cred
 
 timeout 120 "$OPENVPN_BIN" --config /etc/vpn-policy/client.ovpn --dev tun-reld \
@@ -312,7 +312,7 @@ log "E. 重启 openvpn 后立即重启 policyd：不应产生重复的 recovered
 E_USER="t-rel-e"
 E_IP=10.9.100.87
 create_user "$E_USER" "$E_IP"
-printf '%s\n%s\n' "$E_USER" 'RelTest123!' > /tmp/vpn-rel-e.cred
+printf '%s\n%s\n' "$E_USER" 'Test-Pass-2026!' > /tmp/vpn-rel-e.cred
 chmod 600 /tmp/vpn-rel-e.cred
 
 timeout 180 "$OPENVPN_BIN" --config /etc/vpn-policy/client.ovpn --dev tun-rele \

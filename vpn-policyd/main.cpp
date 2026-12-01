@@ -82,6 +82,9 @@ volatile sig_atomic_t running = 1;
 // connect/disconnect/refresh 不能交错，否则 orphan 清理可能删掉刚建的链。
 std::mutex g_policy_mutex;
 
+// 单会话审计目标上限，来自 policyd.conf（0 = 不限制）。
+std::size_t g_max_targets_per_session{2000};
+
 struct PolicydConfig {
     std::string socket_path{"/run/vpn-policyd/policyd.sock"};
     std::string nft_bin{"/usr/sbin/nft"};
@@ -100,6 +103,9 @@ struct PolicydConfig {
     int recover_grace{15};
     int policy_check_interval{5};
     int flow_sample_interval{30};
+    // 单会话最多保留多少个审计目标（0 = 不限制）。
+    // 扫描型会话会把 vpn_access_log 撑爆，超过后只更新已有目标。
+    std::size_t max_targets_per_session{2000};
     uid_t allowed_uid{0};
     std::string log_file{"/var/log/vpn-policyd/vpn-policyd.log"};
     std::string log_level{"info"};
@@ -258,6 +264,12 @@ PolicydConfig load_config(const std::string& path) {
                config.get("flow_sample_interval", "30"),
                "flow_sample_interval")),
         300);
+    out.max_targets_per_session = std::clamp<std::size_t>(
+        0,
+        static_cast<std::size_t>(parse_u32_or_throw(
+            config.get("max_targets_per_session", "2000"),
+            "max_targets_per_session")),
+        100000);
     out.allowed_uid = static_cast<uid_t>(
         parse_u32_or_throw(config.get("allowed_uid", "0"), "allowed_uid"));
     out.log_file = config.get("log_file", out.log_file);
@@ -897,16 +909,26 @@ void sample_flows_locked(Db& db,
 
     // 元素从集合里消失（idle 超时）说明计数器已归零：
     // 删除基线，下次出现时从 0 重新累计，避免负差值。
-    for (const auto& entry : previous) {
-        if (raw.find(entry.first) != raw.end()) {
+    for (auto it = previous.begin(); it != previous.end();) {
+        if (raw.find(it->first) != raw.end()) {
+            ++it;
             continue;
         }
         db.execute(
             "DELETE FROM vpn_flow_state WHERE session_id = '" +
-            db.quote(std::get<0>(entry.first)) + "' AND dest_ip = '" +
-            db.quote(std::get<1>(entry.first)) + "' AND action = '" +
-            std::get<2>(entry.first) + "'");
+            db.quote(std::get<0>(it->first)) + "' AND dest_ip = '" +
+            db.quote(std::get<1>(it->first)) + "' AND action = '" +
+            std::get<2>(it->first) + "'");
+        it = previous.erase(it);
     }
+
+    // 每个会话已跟踪的目标数：达到 max_targets_per_session 后，
+    // 只更新已有目标，不再为新目标建行（防止扫描把表撑爆）。
+    std::map<std::string, std::size_t> tracked_targets;
+    for (const auto& entry : previous) {
+        ++tracked_targets[std::get<0>(entry.first)];
+    }
+    std::map<std::string, std::size_t> dropped_targets;
 
     for (const auto& entry : raw) {
         const auto session = by_id.find(std::get<0>(entry.first));
@@ -914,6 +936,12 @@ void sample_flows_locked(Db& db,
             continue;
         }
         const auto prior = previous.find(entry.first);
+        const std::string& session_id = std::get<0>(entry.first);
+        if (prior == previous.end() && g_max_targets_per_session > 0 &&
+            tracked_targets[session_id] >= g_max_targets_per_session) {
+            ++dropped_targets[session_id];
+            continue;
+        }
         const std::uint64_t prev_up =
             prior == previous.end() ? 0 : prior->second.first;
         const std::uint64_t prev_down =
@@ -940,6 +968,28 @@ void sample_flows_locked(Db& db,
             upsert_flow_state(db, current.session_id,
                               std::get<1>(entry.first),
                               std::get<2>(entry.first), up_raw, down_raw);
+        }
+        if (prior == previous.end()) {
+            ++tracked_targets[session_id];
+        }
+    }
+
+    // 每个会话只告警一次，目标数回落后重新计数。
+    static std::set<std::string> capped_sessions;
+    for (auto it = capped_sessions.begin(); it != capped_sessions.end();) {
+        if (tracked_targets.find(*it) == tracked_targets.end()) {
+            it = capped_sessions.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    for (const auto& entry : dropped_targets) {
+        if (capped_sessions.insert(entry.first).second) {
+            log_warn("audit session " + entry.first +
+                     " reached max_targets_per_session=" +
+                     std::to_string(g_max_targets_per_session) + "; dropped " +
+                     std::to_string(entry.second) +
+                     " new target(s) this round");
         }
     }
 
@@ -2082,6 +2132,7 @@ int main(int argc, char** argv) {
 
     try {
         const PolicydConfig config = load_config(config_path);
+        g_max_targets_per_session = config.max_targets_per_session;
         if (check_only) {
             return run_check(config, require_db);
         }

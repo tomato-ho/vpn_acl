@@ -10,6 +10,7 @@
 #include "vpn/service/errors.h"
 #include "vpn/service/group_write.h"
 #include "vpn/service/metrics_read.h"
+#include "vpn/service/password_policy.h"
 #include "vpn/service/service_write.h"
 #include "vpn/service/session_history.h"
 #include "vpn/service/settings_write.h"
@@ -102,6 +103,7 @@ void send_error(httplib::Response& res,
 std::optional<Session> require_session(const httplib::Request& req,
                                        httplib::Response& res,
                                        SessionStore& sessions,
+                                       DbPool& pool,
                                        bool require_csrf) {
     const std::string token = cookie_value(req);
     const auto session = sessions.find(token);
@@ -117,6 +119,24 @@ std::optional<Session> require_session(const httplib::Request& req,
             send_error(res, 403, "csrf", "invalid csrf token");
             return std::nullopt;
         }
+    }
+    // 每次请求确认管理员仍然存在且启用：账号被禁用/删除后，
+    // 已签发的 Cookie 立即失效，不再等到 session_ttl 过期。
+    try {
+        auto lease = pool.acquire();
+        const auto rows = lease.db().query(
+            "SELECT enabled FROM vpn_admins WHERE username = '" +
+            lease.db().quote(session->username) + "'");
+        if (rows.empty() || rows[0].empty() || rows[0][0] != "1") {
+            sessions.erase(token);
+            send_error(res, 401, "unauthorized", "login required");
+            return std::nullopt;
+        }
+    } catch (const std::exception& error) {
+        std::cerr << "vpn-admin: admin status check failed: " << error.what()
+                  << "\n";
+        send_error(res, 503, "unavailable", "database unavailable");
+        return std::nullopt;
     }
     return session;
 }
@@ -703,7 +723,7 @@ void HttpServer::setup_routes() {
     server_.Post("/api/logout", [this](const httplib::Request& req,
                                        httplib::Response& res) {
         handle(res, [&]() {
-            if (!require_session(req, res, sessions_, false)) {
+            if (!require_session(req, res, sessions_, pool_, false)) {
                 return;
             }
             sessions_.erase(cookie_value(req));
@@ -715,7 +735,7 @@ void HttpServer::setup_routes() {
     server_.Get("/api/me", [this](const httplib::Request& req,
                                   httplib::Response& res) {
         handle(res, [&]() {
-            const auto session = require_session(req, res, sessions_, false);
+            const auto session = require_session(req, res, sessions_, pool_, false);
             if (!session) {
                 return;
             }
@@ -728,7 +748,7 @@ void HttpServer::setup_routes() {
                         httplib::Response& res) {
                      handle(res, [&]() {
                          const auto session =
-                             require_session(req, res, sessions_, true);
+                             require_session(req, res, sessions_, pool_, true);
                          if (!session) {
                              return;
                          }
@@ -748,14 +768,18 @@ void HttpServer::setup_routes() {
                              body["current_password"].get<std::string>();
                          const std::string new_password =
                              body["new_password"].get<std::string>();
-                         if (new_password.size() < 8 ||
-                             new_password.size() > 256) {
+                         auto lease = pool_.acquire();
+                         const auto policy =
+                             service::load_password_policy(lease.db());
+                         const std::string policy_error =
+                             service::check_password_policy(
+                                 new_password, session->username, policy);
+                         if (!policy_error.empty()) {
                              send_error(res, 400, "validation",
-                                        "password must be 8-256 bytes");
+                                        policy_error);
                              return;
                          }
 
-                         auto lease = pool_.acquire();
                          const auto rows = lease.db().query(
                              "SELECT password_hash FROM vpn_admins "
                              "WHERE username = '" +
@@ -794,7 +818,7 @@ void HttpServer::setup_routes() {
     server_.Get("/api/dashboard", [this](const httplib::Request& req,
                                          httplib::Response& res) {
         handle(res, [&]() {
-            if (!require_session(req, res, sessions_, false)) {
+            if (!require_session(req, res, sessions_, pool_, false)) {
                 return;
             }
             auto lease = pool_.acquire();
@@ -809,7 +833,7 @@ void HttpServer::setup_routes() {
     server_.Get("/api/users", [this](const httplib::Request& req,
                                      httplib::Response& res) {
         handle(res, [&]() {
-            if (!require_session(req, res, sessions_, false)) {
+            if (!require_session(req, res, sessions_, pool_, false)) {
                 return;
             }
             service::UserQuery query;
@@ -839,7 +863,7 @@ void HttpServer::setup_routes() {
     server_.Post("/api/users", [this](const httplib::Request& req,
                                       httplib::Response& res) {
         handle(res, [&]() {
-            const auto session = require_session(req, res, sessions_, true);
+            const auto session = require_session(req, res, sessions_, pool_, true);
             if (!session) {
                 return;
             }
@@ -885,7 +909,7 @@ void HttpServer::setup_routes() {
                          httplib::Response& res) {
                       handle(res, [&]() {
                           const auto session =
-                              require_session(req, res, sessions_, true);
+                              require_session(req, res, sessions_, pool_, true);
                           if (!session) {
                               return;
                           }
@@ -965,7 +989,7 @@ void HttpServer::setup_routes() {
                           httplib::Response& res) {
                        handle(res, [&]() {
                            const auto session =
-                               require_session(req, res, sessions_, true);
+                               require_session(req, res, sessions_, pool_, true);
                            if (!session) {
                                return;
                            }
@@ -982,7 +1006,7 @@ void HttpServer::setup_routes() {
                         httplib::Response& res) {
                      handle(res, [&]() {
                          const auto session =
-                             require_session(req, res, sessions_, true);
+                             require_session(req, res, sessions_, pool_, true);
                          if (!session) {
                              return;
                          }
@@ -1011,7 +1035,7 @@ void HttpServer::setup_routes() {
                 [this](const httplib::Request& req,
                        httplib::Response& res) {
                     handle(res, [&]() {
-                        if (!require_session(req, res, sessions_, false)) {
+                        if (!require_session(req, res, sessions_, pool_, false)) {
                             return;
                         }
                         const std::string username = req.matches[1].str();
@@ -1031,7 +1055,7 @@ void HttpServer::setup_routes() {
                 [this](const httplib::Request& req,
                        httplib::Response& res) {
                     handle(res, [&]() {
-                        if (!require_session(req, res, sessions_, false)) {
+                        if (!require_session(req, res, sessions_, pool_, false)) {
                             return;
                         }
                         const std::string username = req.matches[1].str();
@@ -1050,7 +1074,7 @@ void HttpServer::setup_routes() {
                         httplib::Response& res) {
                      handle(res, [&]() {
                          const auto session =
-                             require_session(req, res, sessions_, true);
+                             require_session(req, res, sessions_, pool_, true);
                          if (!session) {
                              return;
                          }
@@ -1094,7 +1118,7 @@ void HttpServer::setup_routes() {
                           httplib::Response& res) {
                        handle(res, [&]() {
                            const auto session =
-                               require_session(req, res, sessions_, true);
+                               require_session(req, res, sessions_, pool_, true);
                            if (!session) {
                                return;
                            }
@@ -1124,7 +1148,7 @@ void HttpServer::setup_routes() {
                          httplib::Response& res) {
                       handle(res, [&]() {
                           const auto session =
-                              require_session(req, res, sessions_, true);
+                              require_session(req, res, sessions_, pool_, true);
                           if (!session) {
                               return;
                           }
@@ -1163,7 +1187,7 @@ void HttpServer::setup_routes() {
     server_.Get("/api/groups", [this](const httplib::Request& req,
                                       httplib::Response& res) {
         handle(res, [&]() {
-            if (!require_session(req, res, sessions_, false)) {
+            if (!require_session(req, res, sessions_, pool_, false)) {
                 return;
             }
             auto lease = pool_.acquire();
@@ -1178,7 +1202,7 @@ void HttpServer::setup_routes() {
     server_.Post("/api/groups", [this](const httplib::Request& req,
                                        httplib::Response& res) {
         handle(res, [&]() {
-            const auto session = require_session(req, res, sessions_, true);
+            const auto session = require_session(req, res, sessions_, pool_, true);
             if (!session) {
                 return;
             }
@@ -1217,7 +1241,7 @@ void HttpServer::setup_routes() {
                          httplib::Response& res) {
                       handle(res, [&]() {
                           const auto session =
-                              require_session(req, res, sessions_, true);
+                              require_session(req, res, sessions_, pool_, true);
                           if (!session) {
                               return;
                           }
@@ -1285,7 +1309,7 @@ void HttpServer::setup_routes() {
                           httplib::Response& res) {
                        handle(res, [&]() {
                            const auto session =
-                               require_session(req, res, sessions_, true);
+                               require_session(req, res, sessions_, pool_, true);
                            if (!session) {
                                return;
                            }
@@ -1309,7 +1333,7 @@ void HttpServer::setup_routes() {
                 [this](const httplib::Request& req,
                        httplib::Response& res) {
                     handle(res, [&]() {
-                        if (!require_session(req, res, sessions_, false)) {
+                        if (!require_session(req, res, sessions_, pool_, false)) {
                             return;
                         }
                         std::uint32_t group_id = 0;
@@ -1337,7 +1361,7 @@ void HttpServer::setup_routes() {
                 [this](const httplib::Request& req,
                        httplib::Response& res) {
                     handle(res, [&]() {
-                        if (!require_session(req, res, sessions_, false)) {
+                        if (!require_session(req, res, sessions_, pool_, false)) {
                             return;
                         }
                         std::uint32_t group_id = 0;
@@ -1364,7 +1388,7 @@ void HttpServer::setup_routes() {
                         httplib::Response& res) {
                      handle(res, [&]() {
                          const auto session =
-                             require_session(req, res, sessions_, true);
+                             require_session(req, res, sessions_, pool_, true);
                          if (!session) {
                              return;
                          }
@@ -1416,7 +1440,7 @@ void HttpServer::setup_routes() {
                           httplib::Response& res) {
                        handle(res, [&]() {
                            const auto session =
-                               require_session(req, res, sessions_, true);
+                               require_session(req, res, sessions_, pool_, true);
                            if (!session) {
                                return;
                            }
@@ -1448,7 +1472,7 @@ void HttpServer::setup_routes() {
                          httplib::Response& res) {
                       handle(res, [&]() {
                           const auto session =
-                              require_session(req, res, sessions_, true);
+                              require_session(req, res, sessions_, pool_, true);
                           if (!session) {
                               return;
                           }
@@ -1489,7 +1513,7 @@ void HttpServer::setup_routes() {
     server_.Get("/api/services", [this](const httplib::Request& req,
                                         httplib::Response& res) {
         handle(res, [&]() {
-            if (!require_session(req, res, sessions_, false)) {
+            if (!require_session(req, res, sessions_, pool_, false)) {
                 return;
             }
             const std::string scope_type =
@@ -1511,7 +1535,7 @@ void HttpServer::setup_routes() {
     server_.Post("/api/services", [this](const httplib::Request& req,
                                          httplib::Response& res) {
         handle(res, [&]() {
-            const auto session = require_session(req, res, sessions_, true);
+            const auto session = require_session(req, res, sessions_, pool_, true);
             if (!session) {
                 return;
             }
@@ -1560,7 +1584,7 @@ void HttpServer::setup_routes() {
                           httplib::Response& res) {
                        handle(res, [&]() {
                            const auto session =
-                               require_session(req, res, sessions_, true);
+                               require_session(req, res, sessions_, pool_, true);
                            if (!session) {
                                return;
                            }
@@ -1588,7 +1612,7 @@ void HttpServer::setup_routes() {
                          httplib::Response& res) {
                       handle(res, [&]() {
                           const auto session =
-                              require_session(req, res, sessions_, true);
+                              require_session(req, res, sessions_, pool_, true);
                           if (!session) {
                               return;
                           }
@@ -1637,7 +1661,7 @@ void HttpServer::setup_routes() {
     server_.Get("/api/settings", [this](const httplib::Request& req,
                                         httplib::Response& res) {
         handle(res, [&]() {
-            if (!require_session(req, res, sessions_, false)) {
+            if (!require_session(req, res, sessions_, pool_, false)) {
                 return;
             }
             auto lease = pool_.acquire();
@@ -1649,7 +1673,7 @@ void HttpServer::setup_routes() {
     server_.Patch("/api/settings", [this](const httplib::Request& req,
                                           httplib::Response& res) {
         handle(res, [&]() {
-            const auto session = require_session(req, res, sessions_, true);
+            const auto session = require_session(req, res, sessions_, pool_, true);
             if (!session) {
                 return;
             }
@@ -1679,7 +1703,11 @@ void HttpServer::setup_routes() {
                 !read_string("max_rules_per_user",
                              &input.max_rules_per_user) ||
                 !read_string("max_services_per_user",
-                             &input.max_services_per_user)) {
+                             &input.max_services_per_user) ||
+                !read_string("password_min_length",
+                             &input.password_min_length) ||
+                !read_string("password_require_complexity",
+                             &input.password_require_complexity)) {
                 return;
             }
             auto lease = pool_.acquire();
@@ -1694,7 +1722,7 @@ void HttpServer::setup_routes() {
     server_.Get("/api/sessions", [this](const httplib::Request& req,
                                         httplib::Response& res) {
         handle(res, [&]() {
-            if (!require_session(req, res, sessions_, false)) {
+            if (!require_session(req, res, sessions_, pool_, false)) {
                 return;
             }
             auto lease = pool_.acquire();
@@ -1713,7 +1741,7 @@ void HttpServer::setup_routes() {
                 [this](const httplib::Request& req,
                        httplib::Response& res) {
                     handle(res, [&]() {
-                        if (!require_session(req, res, sessions_, false)) {
+                        if (!require_session(req, res, sessions_, pool_, false)) {
                             return;
                         }
                         auto query = parse_access_query(req);
@@ -1745,7 +1773,7 @@ void HttpServer::setup_routes() {
                         httplib::Response& res) {
                      handle(res, [&]() {
                          const auto session =
-                             require_session(req, res, sessions_, true);
+                             require_session(req, res, sessions_, pool_, true);
                          if (!session) {
                              return;
                          }
@@ -1766,7 +1794,7 @@ void HttpServer::setup_routes() {
                 [this](const httplib::Request& req,
                        httplib::Response& res) {
                     handle(res, [&]() {
-                        if (!require_session(req, res, sessions_, false)) {
+                        if (!require_session(req, res, sessions_, pool_, false)) {
                             return;
                         }
                         const auto query = parse_history_query(req, true);
@@ -1789,7 +1817,7 @@ void HttpServer::setup_routes() {
                 [this](const httplib::Request& req,
                        httplib::Response& res) {
                     handle(res, [&]() {
-                        if (!require_session(req, res, sessions_, false)) {
+                        if (!require_session(req, res, sessions_, pool_, false)) {
                             return;
                         }
                         const auto query = parse_history_query(req, true);
@@ -1805,7 +1833,7 @@ void HttpServer::setup_routes() {
                 [this](const httplib::Request& req,
                        httplib::Response& res) {
                     handle(res, [&]() {
-                        if (!require_session(req, res, sessions_, false)) {
+                        if (!require_session(req, res, sessions_, pool_, false)) {
                             return;
                         }
                         const auto query = parse_history_query(req, true);
@@ -1820,7 +1848,7 @@ void HttpServer::setup_routes() {
                 [this](const httplib::Request& req,
                        httplib::Response& res) {
                     handle(res, [&]() {
-                        if (!require_session(req, res, sessions_, false)) {
+                        if (!require_session(req, res, sessions_, pool_, false)) {
                             return;
                         }
                         const auto query = parse_history_query(req, true);
@@ -1843,7 +1871,7 @@ void HttpServer::setup_routes() {
                 [this](const httplib::Request& req,
                        httplib::Response& res) {
                     handle(res, [&]() {
-                        if (!require_session(req, res, sessions_, false)) {
+                        if (!require_session(req, res, sessions_, pool_, false)) {
                             return;
                         }
                         const auto query = parse_history_query(req, true);
@@ -1858,7 +1886,7 @@ void HttpServer::setup_routes() {
     server_.Get("/api/access", [this](const httplib::Request& req,
                                       httplib::Response& res) {
         handle(res, [&]() {
-            if (!require_session(req, res, sessions_, false)) {
+            if (!require_session(req, res, sessions_, pool_, false)) {
                 return;
             }
             const auto query = parse_access_query(req);
@@ -1883,7 +1911,7 @@ void HttpServer::setup_routes() {
                 [this](const httplib::Request& req,
                        httplib::Response& res) {
                     handle(res, [&]() {
-                        if (!require_session(req, res, sessions_, false)) {
+                        if (!require_session(req, res, sessions_, pool_, false)) {
                             return;
                         }
                         const auto query = parse_access_query(req);
@@ -1897,7 +1925,7 @@ void HttpServer::setup_routes() {
     server_.Get("/api/audit", [this](const httplib::Request& req,
                                      httplib::Response& res) {
         handle(res, [&]() {
-            if (!require_session(req, res, sessions_, false)) {
+            if (!require_session(req, res, sessions_, pool_, false)) {
                 return;
             }
             const unsigned int limit = query_u32(req, "limit", 100, 1, 500);
@@ -1916,7 +1944,7 @@ void HttpServer::setup_routes() {
     server_.Get("/api/metrics", [this](const httplib::Request& req,
                                        httplib::Response& res) {
         handle(res, [&]() {
-            if (!require_session(req, res, sessions_, false)) {
+            if (!require_session(req, res, sessions_, pool_, false)) {
                 return;
             }
             send_json(res, 200, metrics_.json());
@@ -1927,7 +1955,7 @@ void HttpServer::setup_routes() {
                 [this](const httplib::Request& req,
                        httplib::Response& res) {
                     handle(res, [&]() {
-                        if (!require_session(req, res, sessions_, false)) {
+                        if (!require_session(req, res, sessions_, pool_, false)) {
                             return;
                         }
                         const std::string range =
@@ -1970,7 +1998,7 @@ void HttpServer::setup_routes() {
                 [this](const httplib::Request& req,
                        httplib::Response& res) {
                     handle(res, [&]() {
-                        if (!require_session(req, res, sessions_, false)) {
+                        if (!require_session(req, res, sessions_, pool_, false)) {
                             return;
                         }
                         const std::string range =
