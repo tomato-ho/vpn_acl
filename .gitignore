@@ -16,3 +16,6 @@ __pycache__/
 deploy/build-context/
 # 离线镜像包（由 podman save 生成）
 deploy/images/
+
+# 客户端配置包（含 CA / 静态密钥，绝不能入库）
+/dist/
