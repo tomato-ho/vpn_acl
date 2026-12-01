@@ -20,6 +20,10 @@ output; the default path has no FreeRADIUS/PAM dependency.
   rebuilding images.
 - `deploy/bench-scale.sh` seeds synthetic `vpn_access_log` rows (session_id prefix
   `bench`) and reports server-side timings; it cleans up unless `--keep`.
+- `deploy/gen-client-config.sh --host HOST [--name N]` reads `deploy/openvpn/server.conf`
+  (port/proto/tls-auth or tls-crypt) plus the cert dir, and writes
+  `dist/<name>/{<name>.ovpn,使用说明.txt}` + `dist/<name>.tar.gz`. It refuses
+  `verify-client-cert require` because all users share one username/password profile.
 - Version comes from `project(VERSION ...)` → generated `vpn/version.h`; binaries
   accept `--version` and `/readyz` reports `version`.
 - Prerequisites: C++17 compiler, OpenSSL, MariaDB Connector/C (`pkg-config mariadb`

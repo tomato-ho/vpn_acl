@@ -5,7 +5,7 @@
 
 基于 OpenVPN + nftables，纯自托管，不依赖云控制面。
 
-当前版本：**1.0.2**
+当前版本：**1.0.3**
 
 ![Dashboard](images/dashboard.png)
 
@@ -26,6 +26,7 @@
 | 文档 | 内容 |
 |---|---|
 | [安装与首次使用](README.md#快速开始) | 一键安装、离线安装、代理、检查清单 |
+| [上线手册（客户现场）](docs/onboarding.md) | 复用现有 CA、配置对齐、分阶段切换、回滚、验收 |
 | [运维手册](docs/operations.md) | 端口、资源、日志、留存、巡检、监控、安全基线 |
 | [升级与回滚](docs/upgrade.md) | `deploy/upgrade.sh`、手动升级步骤、迁移规则 |
 | [备份与恢复](docs/backup-restore.md) | 备份内容、定时备份、恢复、演练、恢复后检查 |
@@ -397,6 +398,13 @@ sudo ./deploy/soak-monitor.sh --duration 10h
 sudo ./deploy/verify.sh          # 运行中实例的健康与配置检查
 sudo ./deploy/test-restore.sh    # 备份 → 临时库恢复 → 比对
 ./deploy/check-version.sh        # 版本号一致性（CMake / package.json / README / CHANGELOG）
+```
+
+生成客户端配置包：
+
+```bash
+./deploy/gen-client-config.sh --host vpn.example.com --name acme
+# 产出 dist/acme.tar.gz（acme.ovpn + 使用说明）
 ```
 
 升级到新版本：
